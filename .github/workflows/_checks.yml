@@ -1,0 +1,205 @@
+# Quality gates + build, shared by ci.yml (pull requests) and deploy.yml (trunk).
+#
+#   lint ──┬── unit ───────┐
+#          ├── component ──┤
+#          ├── contract ───┼── build ── upload artifact
+#          ├── a11y ───────┤
+#          └── security ───┘
+#
+# Every job runs npm ci from the lockfile. Build only starts when every gate passes.
+name: Checks
+
+on:
+  workflow_call:
+    outputs:
+      artifact-name:
+        description: Name of the uploaded build artifact
+        value: ${{ jobs.build.outputs.artifact-name }}
+      checksum:
+        description: SHA-256 of site.tar.gz
+        value: ${{ jobs.build.outputs.checksum }}
+
+permissions:
+  contents: read
+
+env:
+  CI: true
+
+jobs:
+  lint:
+    name: ESLint and Prettier
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # TODO before production use: pin each action to a full commit SHA (see README)
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-deps
+      - name: ESLint
+        run: npm run lint
+      - name: Prettier check
+        run: npm run format:check
+
+  unit:
+    name: Unit tests (Vitest)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-deps
+      - run: npm run test:unit
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: reports-unit
+          path: reports/
+          retention-days: 14
+
+  component:
+    name: Component tests (Vitest + Testing Library)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-deps
+      - run: npm run test:component
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: reports-component
+          path: reports/
+          retention-days: 14
+
+  contract:
+    name: BFF contract tests (Playwright)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Empty = local stub BFF. Set the repo variable to test a deployed BFF.
+      BFF_BASE_URL: ${{ vars.BFF_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-deps
+      # API tests only: no browser download needed
+      - run: npm run test:contract
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: reports-contract
+          path: reports/
+          retention-days: 14
+
+  a11y:
+    name: Accessibility tests (Playwright + axe)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-deps
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - run: npm run test:a11y
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: reports-a11y
+          path: |
+            reports/
+            playwright-report/
+          retention-days: 14
+
+  security:
+    name: SAST and SCA (Checkmarx One)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write # only used when uploading SARIF to code scanning
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Third-party action that receives your Checkmarx credentials: pin it.
+      # Find the release SHA at https://github.com/Checkmarx/ast-github-action/releases
+      - name: Checkmarx One scan
+        uses: checkmarx/ast-github-action@<REPLACE_WITH_VERIFIED_SHA> # vX.Y.Z
+        with:
+          base_uri: ${{ vars.CX_BASE_URI }}
+          cx_tenant: ${{ secrets.CX_TENANT }}
+          cx_client_id: ${{ secrets.CX_CLIENT_ID }}
+          cx_client_secret: ${{ secrets.CX_CLIENT_SECRET }}
+          project_name: ${{ github.repository }}
+          # Fails the job when the thresholds are met. Agree the numbers with your security team.
+          additional_params: >-
+            --scan-types sast,sca
+            --threshold "sast-high=1;sca-high=1"
+            --report-format sarif
+            --output-path .
+            --output-name cx_result
+
+      - name: Keep the scan report
+        if: ${{ !cancelled() && hashFiles('cx_result.sarif') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkmarx-sarif
+          path: cx_result.sarif
+          retention-days: 30
+
+      # Needs GitHub Code Security on private repos. Set repo variable CODE_SCANNING=true to enable.
+      - name: Show findings in GitHub code scanning
+        if: ${{ !cancelled() && vars.CODE_SCANNING == 'true' && hashFiles('cx_result.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: cx_result.sarif
+          category: checkmarx-one
+
+  build:
+    name: Build (Vite) and upload artifact
+    needs: [unit, component, contract, a11y, security]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact-name: ${{ steps.pack.outputs.artifact-name }}
+      checksum: ${{ steps.pack.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-deps
+
+      - name: Vite build
+        run: npm run build
+        env:
+          VITE_APP_VERSION: ${{ github.sha }}
+
+      - name: Package and fingerprint
+        id: pack
+        run: |
+          tar -czf site.tar.gz -C dist .
+          echo "checksum=$(sha256sum site.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "artifact-name=site-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "### Build artifact" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`site-${GITHUB_SHA}\` sha256 \`$(sha256sum site.tar.gz | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.artifact-name }}
+          path: site.tar.gz
+          retention-days: 30
+          if-no-files-found: error

@@ -1,0 +1,14 @@
+name: Set up Node and install dependencies
+description: Installs the Node version from .nvmrc and runs a clean, lockfile-exact npm ci
+runs:
+  using: composite
+  steps:
+    # TODO before production use: pin to a full commit SHA (see README)
+    - uses: actions/setup-node@v4
+      with:
+        node-version-file: .nvmrc
+        cache: npm
+
+    - name: npm ci
+      shell: bash
+      run: npm ci --no-audit --no-fund

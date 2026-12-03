@@ -1,0 +1,92 @@
+# Reusable deploy job. Called once per environment with the same artifact.
+# Each GitHub environment holds its own variables, so dev and prod use
+# different Azure identities and storage accounts.
+name: Deploy site
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      artifact-name:
+        required: true
+        type: string
+      checksum:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.SITE_URL }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ACCOUNT: ${{ vars.AZURE_STORAGE_ACCOUNT }}
+    steps:
+      # TODO before production use: pin each action to a full commit SHA (see README)
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+
+      - name: Verify artifact is the one that was built and tested
+        env:
+          EXPECTED: ${{ inputs.checksum }}
+        run: echo "${EXPECTED}  site.tar.gz" | sha256sum --check --strict
+
+      - name: Unpack
+        run: |
+          mkdir site
+          tar -xzf site.tar.gz -C site
+
+      - name: Sign in to Azure with OIDC (no stored secrets)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # Hashed bundles go first so the new index.html never points at missing files
+      - name: Upload hashed assets (cached for a year)
+        run: |
+          if [ -d site/assets ]; then
+            az storage blob upload-batch \
+              --account-name "$ACCOUNT" --auth-mode login \
+              --destination '$web' --destination-path assets --source site/assets \
+              --overwrite --only-show-errors \
+              --content-cache-control "public, max-age=31536000, immutable"
+            rm -rf site/assets
+          fi
+
+      - name: Upload index.html and other entry files (never cached)
+        run: |
+          az storage blob upload-batch \
+            --account-name "$ACCOUNT" --auth-mode login \
+            --destination '$web' --source site \
+            --overwrite --only-show-errors \
+            --content-cache-control "no-cache"
+
+      - name: Smoke test
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsS "$SITE_URL" | grep -q "content=\"${GITHUB_SHA}\""; then
+              echo "Serving ${GITHUB_SHA}"
+              # Deep links are answered by the 404 document (index.html)
+              curl -sS "${SITE_URL%/}/how-it-works" | grep -q 'id="root"'
+              exit 0
+            fi
+            echo "Attempt ${attempt}: new version not live yet"; sleep 10
+          done
+          echo "::error::${SITE_URL} is not serving ${GITHUB_SHA}"
+          exit 1
