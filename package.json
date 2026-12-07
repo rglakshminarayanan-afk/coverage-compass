@@ -23,7 +23,7 @@
     "pin-actions": "node scripts/pin-actions.mjs"
   },
   "dependencies": {
-    "react": "^18.3.1",
+    "react": "^19.3.1",
     "react-dom": "^18.3.1",
     "react-router": "^7.18.7"
   },
