@@ -1,12 +1,13 @@
 # Quality gates + build, shared by ci.yml (pull requests) and deploy.yml (trunk).
 #
-#   lint ──┬── unit ───────┐
-#          ├── component ──┤
-#          ├── contract ───┼── build ── upload artifact
-#          ├── a11y ───────┤
-#          └── security ───┘
+#   lint ──┬── unit ────────────┐
+#          ├── component ───────┤
+#          ├── contract ────────┤
+#          ├── a11y ────────────┼── build ── upload artifact
+#          ├── dependency audit ┤
+#          └── security ────────┘  (Checkmarx One, only when CHECKMARX_ENABLED=true)
 #
-# Every job runs npm ci from the lockfile. Build only starts when every gate passes.
+# Every job runs npm ci from the lockfile. Build only starts when no gate failed.
 name: Checks
 
 on:
@@ -121,9 +122,26 @@ jobs:
             playwright-report/
           retention-days: 14
 
+  audit:
+    name: Dependency audit (npm audit)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-deps
+      # Fails on high or critical advisories in the packages shipped to users.
+      # Free baseline SCA; Checkmarx One replaces and extends it once enabled.
+      - name: npm audit (production dependencies)
+        run: npm audit --omit=dev --audit-level=high
+
   security:
     name: SAST and SCA (Checkmarx One)
     needs: lint
+    # Off until the repo variable CHECKMARX_ENABLED is set to true
+    if: ${{ vars.CHECKMARX_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -171,7 +189,10 @@ jobs:
 
   build:
     name: Build (Vite) and upload artifact
-    needs: [unit, component, contract, a11y, security]
+    needs: [unit, component, contract, a11y, audit, security]
+    # Runs when every gate passed or was skipped (Checkmarx while disabled),
+    # and never when any gate failed
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:

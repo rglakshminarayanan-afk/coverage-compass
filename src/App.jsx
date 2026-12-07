@@ -1,4 +1,4 @@
-import { NavLink, Route, Routes } from 'react-router-dom'
+import { NavLink, Route, Routes } from 'react-router'
 import Estimator from './pages/Estimator.jsx'
 import Method from './pages/Method.jsx'
 import NotFound from './pages/NotFound.jsx'
