@@ -32,8 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # TODO before production use: pin each action to a full commit SHA (see README)
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-deps
@@ -48,12 +47,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-deps
       - run: npm run test:unit
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
           name: reports-unit
@@ -66,12 +65,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-deps
       - run: npm run test:component
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
           name: reports-component
@@ -87,13 +86,13 @@ jobs:
       # Empty = local stub BFF. Set the repo variable to test a deployed BFF.
       BFF_BASE_URL: ${{ vars.BFF_BASE_URL }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-deps
       # API tests only: no browser download needed
       - run: npm run test:contract
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
           name: reports-contract
@@ -106,14 +105,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-deps
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - run: npm run test:a11y
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
           name: reports-a11y
@@ -128,7 +127,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-deps
@@ -149,14 +148,14 @@ jobs:
       security-events: write # only used when uploading SARIF to code scanning
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
       # Third-party action that receives your Checkmarx credentials: pin it.
       # Find the release SHA at https://github.com/Checkmarx/ast-github-action/releases
       - name: Checkmarx One scan
-        uses: checkmarx/ast-github-action@<REPLACE_WITH_VERIFIED_SHA> # vX.Y.Z
+        uses: checkmarx/ast-github-action@9c1bfed80f9bd77c29c1f1b5847734f25be30bfc # 2.3.48
         with:
           base_uri: ${{ vars.CX_BASE_URI }}
           cx_tenant: ${{ secrets.CX_TENANT }}
@@ -173,7 +172,7 @@ jobs:
 
       - name: Keep the scan report
         if: ${{ !cancelled() && hashFiles('cx_result.sarif') != '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: checkmarx-sarif
           path: cx_result.sarif
@@ -182,7 +181,7 @@ jobs:
       # Needs GitHub Code Security on private repos. Set repo variable CODE_SCANNING=true to enable.
       - name: Show findings in GitHub code scanning
         if: ${{ !cancelled() && vars.CODE_SCANNING == 'true' && hashFiles('cx_result.sarif') != '' }}
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
         with:
           sarif_file: cx_result.sarif
           category: checkmarx-one
@@ -199,7 +198,7 @@ jobs:
       artifact-name: ${{ steps.pack.outputs.artifact-name }}
       checksum: ${{ steps.pack.outputs.checksum }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-deps
@@ -218,7 +217,7 @@ jobs:
           echo "### Build artifact" >> "$GITHUB_STEP_SUMMARY"
           echo "\`site-${GITHUB_SHA}\` sha256 \`$(sha256sum site.tar.gz | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ steps.pack.outputs.artifact-name }}
           path: site.tar.gz
