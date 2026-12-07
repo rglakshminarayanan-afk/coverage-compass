@@ -16,6 +16,16 @@ RG="${RG:-rg-${APP_NAME}}"
 # Storage account names must be globally unique, 3-24 lowercase letters/digits
 SUFFIX="${SUFFIX:-$(echo -n "$GITHUB_REPO" | sha256sum | cut -c1-6)}"
 
+# GitHub's OIDC subject includes fixed numeric IDs for the owner and repo, e.g.
+#   repo:owner@123/name@456:environment:dev
+# so a deleted-and-recreated repo with the same name can never sign in.
+# Set OIDC_SUBJECT_FORMAT=name only if your org still issues repo:owner/name:environment:dev
+OIDC_SUBJECT_FORMAT="${OIDC_SUBJECT_FORMAT:-id}"
+OWNER="${GITHUB_REPO%%/*}"
+NAME="${GITHUB_REPO#*/}"
+OWNER_ID="$(gh api "repos/${GITHUB_REPO}" --jq .owner.id)"
+REPO_ID="$(gh api "repos/${GITHUB_REPO}" --jq .id)"
+
 SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
 TENANT_ID="$(az account show --query tenantId -o tsv)"
 
@@ -43,22 +53,41 @@ for ENV in dev prod; do
   STORAGE_ID="$(az storage account show --name "$ACCOUNT" --resource-group "$RG" --query id -o tsv)"
 
   echo "==> [$ENV] deploy identity (one per environment: dev can never write to prod)"
-  APP_ID="$(az ad app create --display-name "gh-${APP_NAME}-${ENV}-deploy" --query appId -o tsv)"
+  APP_DISPLAY="gh-${APP_NAME}-${ENV}-deploy"
+  # Reuse the app registration if an earlier run created it
+  APP_ID="$(az ad app list --display-name "$APP_DISPLAY" --query "[0].appId" -o tsv)"
+  if [ -z "$APP_ID" ]; then
+    APP_ID="$(az ad app create --display-name "$APP_DISPLAY" --query appId -o tsv)"
+  else
+    echo "   reusing existing app registration $APP_ID"
+  fi
   SP_OBJECT_ID="$(az ad sp show --id "$APP_ID" --query id -o tsv 2>/dev/null || az ad sp create --id "$APP_ID" --query id -o tsv)"
 
   # Trust only workflow jobs that run in this repo's matching GitHub environment
-  az ad app federated-credential create --id "$APP_ID" --parameters "{
+  if [ "$OIDC_SUBJECT_FORMAT" = "name" ]; then
+    SUBJECT="repo:${GITHUB_REPO}:environment:${ENV}"
+  else
+    SUBJECT="repo:${OWNER}@${OWNER_ID}/${NAME}@${REPO_ID}:environment:${ENV}"
+  fi
+  echo "   trusting GitHub subject: $SUBJECT"
+  FIC="{
     \"name\": \"github-${ENV}\",
     \"issuer\": \"https://token.actions.githubusercontent.com\",
-    \"subject\": \"repo:${GITHUB_REPO}:environment:${ENV}\",
+    \"subject\": \"${SUBJECT}\",
     \"audiences\": [\"api://AzureADTokenExchange\"]
-  }" --only-show-errors -o none || echo "   federated credential already exists"
+  }"
+  if az ad app federated-credential show --id "$APP_ID" --federated-credential-id "github-${ENV}" -o none 2>/dev/null; then
+    az ad app federated-credential update --id "$APP_ID" --federated-credential-id "github-${ENV}" \
+      --parameters "$FIC" --only-show-errors -o none
+  else
+    az ad app federated-credential create --id "$APP_ID" --parameters "$FIC" --only-show-errors -o none
+  fi
 
   # Data-plane write access to this one storage account only
   az role assignment create \
     --assignee-object-id "$SP_OBJECT_ID" --assignee-principal-type ServicePrincipal \
     --role "Storage Blob Data Contributor" --scope "$STORAGE_ID" \
-    --only-show-errors -o none
+    --only-show-errors -o none || echo "   role already assigned"
 
   echo "==> [$ENV] GitHub environment and variables"
   gh api --method PUT "repos/${GITHUB_REPO}/environments/${ENV}" --silent
